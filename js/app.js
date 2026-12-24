@@ -248,6 +248,38 @@ function beep(freqs, step = 0.07, type = 'triangle') {
   });
 }
 
+/* Dice on wood: a rattle in the hand, then impacts timed with the tumble animation. */
+function diceSound() {
+  if (!soundOn || !audio) return;
+  audio.resume();
+  const rate = audio.sampleRate, now = audio.currentTime, rnd = Math.random;
+  const buf = audio.createBuffer(1, rate * 0.05, rate), data = buf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = (rnd() * 2 - 1) * Math.exp(-i / (rate * 0.004));
+  const play = (src, node, vol, t) => {
+    const g = audio.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    node.connect(g).connect(audio.destination);
+    src.start(t); src.stop(t + 0.1);
+  };
+  const click = (at, vol, freq) => {             // hard plastic "clack"
+    const src = audio.createBufferSource(), f = audio.createBiquadFilter();
+    src.buffer = buf; f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = 2.5;
+    src.connect(f); play(src, f, vol, now + at);
+  };
+  const thud = (at, vol) => {                    // resonance of the table
+    const o = audio.createOscillator();
+    o.frequency.setValueAtTime(190, now + at);
+    o.frequency.exponentialRampToValueAtTime(70, now + at + 0.08);
+    play(o, o, vol, now + at);
+  };
+  for (let k = 0; k < 18; k++) click(rnd() * 0.65, 0.2 + rnd() * 0.3, 2800 + rnd() * 2500);
+  [[0.84, 1], [1.08, 0.45], [1.8, 0.55], [2.15, 0.28], [2.3, 0.15]].forEach(([at, v]) => {
+    thud(at, 0.25 * v);
+    for (let d = 0; d < 6; d++) click(at + rnd() * 0.1, v * (0.4 + rnd() * 0.8), 1400 + rnd() * 2600);
+  });
+}
+
 /* ---------- Rendering ---------- */
 function viewer() {
   if (mode !== 'local') return S.players.find(p => p.id === myId) || S.players[0];
@@ -365,7 +397,7 @@ function render() {
   // Sound cues from state changes
   const now = { marks: S.players.reduce((n, p) => n + p.rows.flat().length + p.pen, 0),
     locks: S.closed.filter(Boolean).length, over: S.phase === 'over' };
-  if (fresh) beep([180, 240, 160, 300, 220, 170, 260, 150, 280, 200, 140, 320], 0.17, 'square');
+  if (fresh) diceSound();
   else if (now.over && !lastSeen.over) beep([523, 659, 784, 1047], 0.15);
   else if (now.locks > lastSeen.locks) beep([880, 660, 440], 0.1);
   else if (now.marks > lastSeen.marks) beep([620]);
