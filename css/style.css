@@ -79,3 +79,13 @@ body{background:radial-gradient(circle at 50% 0,#2b7a78,#123139 70%) fixed}
 .cell:last-child{background:var(--gold)}
 .tally{text-align:right;font-size:.75rem;font-weight:bold;margin:2px 6px 6px}
 @media(max-width:560px){.cell{border-radius:8px}.tile{width:50px;height:50px}}
+
+/* Long roll; the negative delay resumes it after a re-render */
+.rolling .die{animation:tumble 2.4s cubic-bezier(.2,.7,.3,1) var(--skip) both}
+@keyframes tumble{0%{transform:translateY(-60px) rotateX(1440deg) rotateY(1080deg) rotateZ(360deg)}35%{translate:0 14px}55%{translate:0 -22px}75%{translate:0 6px}90%{translate:0 -4px}}
+.busy{pointer-events:none}.busy .cell.legal{animation:none}
+/* Opponent sheets */
+.minis{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.mrow{display:grid;grid-template-columns:repeat(12,1fr);gap:2px;background:var(--c);padding:3px;margin:3px 0;border-radius:6px}
+.mrow i{font-style:normal;font-size:.65rem;text-align:center;line-height:20px;border-radius:4px;background:#fffc;color:#172126}
+.mrow i.x{background:#111;color:#fff;font-weight:bold}

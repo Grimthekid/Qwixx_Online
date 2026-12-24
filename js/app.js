@@ -1,13 +1,8 @@
 'use strict';
 /* Qwixx: static, peer-to-peer. The host (or the single device) owns the game state. */
-const peerOptions = () => ({ config: { iceServers: [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
-  ...(window.TURN_SERVERS || [])
-] } });
 let joinTimer = null;
 const invited = (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 4);
 const COLORS = ['Red', 'Yellow', 'Green', 'Blue'];
-const PREFIX = 'qwixx-gh-';
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -16,8 +11,10 @@ const value = (r, i) => (r < 2 ? i + 2 : 12 - i);      // index 0..10 -> printed
 let S = null;            // shared game state
 let mode = null;         // 'solo' | 'local' | 'host' | 'guest'
 let myId = 0;
-let peer = null, hostConn = null, botTimer = null, notice = '';
-let conns = new Map();   // host only: player id -> connection
+let net = null, botTimer = null, beat = null, notice = '';
+let rollStart = 0, rollTimer = null, heardAt = 0;
+const ROLL_MS = 2400;
+let seats = new Map();   // host only: guest key -> { id, seen }
 let lastRoll = 0, lastSeen = { marks: 0, locks: 0, over: false };
 let coachOn = true, soundOn = true, audio = null;
 
@@ -87,7 +84,7 @@ function apply(id, a) {
 function closeRows() {
   S.pending.forEach(r => (S.closed[r] = true));
   S.pending = [];
-  const over = S.closed.filter(Boolean).length >= 2 || S.players.some(p => p.pen >= 4);
+  const over = S.closed.filter(Boolean).length >= 2 || S.players.some(p => p.pen >= 5);
   if (over) S.phase = 'over';
   return over;
 }
@@ -113,9 +110,11 @@ function score(p) {
 function botAction(p) {
   if (S.phase === 'roll') return { t: 'roll' };
   const gap = m => m.i - (p.rows[m.r].length ? p.rows[m.r].at(-1) : -1) - 1;
-  const best = legalMoves(p).sort((a, b) => gap(a) - gap(b))[0];
-  const limit = S.phase === 'white' ? 1 : p.marked ? 2 : 4;
-  return best && (gap(best) <= limit || best.i === 10) ? { t: 'mark', r: best.r, i: best.i } : { t: 'skip' };
+  const limit = S.phase === 'white' ? 1 : p.marked ? 2 : 5;
+  const good = legalMoves(p).filter(m => gap(m) <= limit);
+  const pick = good[Math.floor(Math.random() * good.length)];
+  const lazy = S.phase === 'white' && Math.random() < 0.3;
+  return pick && !lazy ? { t: 'mark', r: pick.r, i: pick.i } : { t: 'skip' };
 }
 
 function scheduleBot() {
@@ -124,104 +123,116 @@ function scheduleBot() {
   const bot = S.phase === 'white'
     ? S.players.find(p => p.bot && !p.done)
     : [S.players[S.active]].find(p => p.bot);
-  if (bot) botTimer = setTimeout(() => { apply(bot.id, botAction(bot)); sync(); }, 900);
+  if (bot) botTimer = setTimeout(() => { apply(bot.id, botAction(bot)); sync(); }, Math.max(900, rollStart + ROLL_MS + 600 - Date.now()));
 }
 
 /* ---------- Networking ---------- */
 function sync() {
-  conns.forEach(c => c.open && c.send({ t: 'state', s: S }));
+  if (mode === 'host') {
+    S.v = (S.v || 0) + 1;
+    seats.forEach((_, key) => net.to(key, { t: 'state', s: S }));
+  }
   render();
   scheduleBot();
 }
 
 function send(a) {
-  if (mode === 'guest') { if (hostConn?.open) hostConn.send({ t: 'act', a }); return; }
+  if (mode === 'guest') return net.send({ t: 'act', a });
   apply(viewer().id, a);
   sync();
 }
 
 function reset() {
-  mode = null;                     // silences close events fired by destroy()
-  clearTimeout(botTimer); clearTimeout(joinTimer);
-  peer?.destroy();
-  peer = hostConn = S = null;
-  conns = new Map(); myId = 0; lastRoll = 0; notice = '';
+  if (mode === 'guest') net?.send({ t: 'bye' });
+  if (mode === 'host') seats.forEach((_, key) => net.to(key, { t: 'bye' }));
+  mode = null;
+  [botTimer, joinTimer, rollTimer].forEach(clearTimeout);
+  clearInterval(beat);
+  net?.close();
+  net = S = null;
+  seats = new Map(); myId = 0; lastRoll = 0; rollStart = 0; notice = '';
 }
 
 function createRoom(name) {
   reset(); mode = 'host';
-  if (!window.Peer) return home('Could not load PeerJS. Check your connection and reload.');
+  if (!window.mqtt) return home('Could not load the network library. Check your connection and reload.');
   const code = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.floor(Math.random() * 24)]).join('');
-  app.innerHTML = '<p class="panel">Creating room…</p>';
-  peer = new Peer(PREFIX + code, peerOptions());
-  // Phones drop the signaling socket in the background: reconnect so guests can still find the room.
-  peer.on('disconnected', () => setTimeout(() => mode === 'host' && peer && !peer.destroyed && peer.reconnect(), 1000));
-  peer.on('open', () => { S = { phase: 'lobby', code, players: [newPlayer(0, name)] }; render(); });
-  peer.on('error', e => {
-    if (e.type === 'unavailable-id' && !S) createRoom(name);
-    else if (!S) home(`Connection error: ${e.type}. Please try again.`);
-  });
+  app.innerHTML = '<div class="panel center"><div class="spinner"></div><p>Creating room…</p></div>';
   let nextId = 1;
-  peer.on('connection', c => {
-    let id = null;
-    c.on('data', m => {
-      if (m.t === 'join' && id === null) {
-        if (S.phase !== 'lobby' || S.players.length >= 5) {
-          c.send({ t: 'deny', why: 'That room is full or the game has already started.' });
-          return;
-        }
-        id = nextId++;
-        conns.set(id, c);
-        S.players.push(newPlayer(id, String(m.name).slice(0, 14) || `Player ${id + 1}`));
-        c.send({ t: 'welcome', id });
-        sync();
-      } else if (m.t === 'act' && id !== null && S.phase !== 'lobby') { apply(id, m.a); sync(); }
-    });
-    c.on('close', () => {
-      if (mode !== 'host' || !conns.delete(id)) return;
-      if (S.phase === 'lobby') S.players = S.players.filter(p => p.id !== id);
-      else {                                   // a bot takes over so the game never stalls
-        const p = S.players.find(x => x.id === id);
-        p.connected = false; p.bot = true;
+  joinTimer = setTimeout(() => home('Could not reach the relay servers. Try another network.', name), 15000);
+  net = hostNet(code, () => {
+    clearTimeout(joinTimer);
+    S = { phase: 'lobby', code, players: [newPlayer(0, name)] };
+    render();
+  }, (key, m) => {
+    if (!S) return;
+    let seat = seats.get(key);
+    if (!seat) {
+      if (m.t !== 'join') return;
+      if (S.phase !== 'lobby' || S.players.length >= 5) {
+        net.to(key, { t: 'deny', why: 'That room is full or the game has already started.' });
+        return;
       }
-      sync();
-    });
+      seats.set(key, (seat = { id: nextId++ }));
+      S.players.push(newPlayer(seat.id, String(m.name).slice(0, 14) || 'Guest'));
+    }
+    seat.seen = Date.now();
+    const p = S.players.find(x => x.id === seat.id);
+    if (!p) return;
+    const back = !p.connected;
+    if (back) { p.connected = true; p.bot = false; }
+    if (m.t === 'bye') { drop(key, p); sync(); }
+    else if (m.t === 'join') { net.to(key, { t: 'welcome', id: seat.id }); sync(); }
+    else if (m.t === 'act' && S.phase !== 'lobby') { apply(seat.id, m.a); sync(); }
+    else {
+      net.to(key, m.v === S.v ? { t: 'pong' } : { t: 'state', s: S });
+      if (back) sync();
+    }
   });
+  // Silent guest: flagged after 20 s, replaced by a bot after 60 s (the seat comes back if they return).
+  beat = setInterval(() => {
+    let changed = false;
+    seats.forEach((seat, key) => {
+      const p = S.players.find(x => x.id === seat.id), quiet = Date.now() - seat.seen;
+      if (!p) return;
+      if (S.phase === 'lobby' && quiet > 45000) { drop(key, p); changed = true; return; }
+      const connected = quiet < 20000, bot = quiet > 60000;
+      if (p.connected !== connected || p.bot !== bot) { p.connected = connected; p.bot = bot; changed = true; }
+    });
+    if (changed) sync();
+  }, 4000);
+}
+
+function drop(key, p) {
+  seats.delete(key);
+  if (S.phase === 'lobby') S.players = S.players.filter(x => x !== p);
+  else { p.connected = false; p.bot = true; }
 }
 
 function joinRoom(name, code) {
   const retry = msg => home(msg, name, code);
   if (!/^[A-Z]{4}$/.test(code)) return retry('Enter the 4-letter room code.');
   reset(); mode = 'guest';
-  if (!window.Peer) return retry('Could not load PeerJS. Check your connection and reload.');
-  let stage = 0;
-  const STEPS = ['Reaching the matchmaking server', 'Connecting to the host', 'Entering the room'];
-  const progress = n => {
-    stage = n;
-    app.innerHTML = `<div class="panel center"><div class="spinner"></div><h2>Joining ${code}</h2>
-      <ol class="steps">${STEPS.map((t, k) => `<li class="${k < n ? 'ok' : k === n ? 'now' : ''}">${t}</li>`).join('')}</ol>
-      <button data-do="home">Cancel</button></div>`;
-  };
-  progress(0);
-  joinTimer = setTimeout(() => retry([
-    'The matchmaking server did not answer. Try again in a moment.',
-    'Could not reach the host. Keep the host tab open and visible, or try the same Wi-Fi. Some networks need a TURN server (see README).',
-    'The host did not reply. Ask them to reload and create a new room.'][stage]), 15000);
-  peer = new Peer(peerOptions());
-  peer.on('error', e => retry(e.type === 'peer-unavailable' ? 'No room with that code. Check it with the host.' : `Connection error: ${e.type}`));
-  peer.on('open', () => {
-    if (hostConn) return;
-    progress(1);
-    hostConn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
-    hostConn.on('open', () => { progress(2); hostConn.send({ t: 'join', name }); });
-    hostConn.on('iceStateChanged', st => st === 'failed' && retry('Your networks block a direct connection. Try the same Wi-Fi or add a TURN server (see README).'));
-    hostConn.on('data', m => {
-      if (m.t === 'welcome') { myId = m.id; clearTimeout(joinTimer); }
-      if (m.t === 'deny') retry(m.why);
-      if (m.t === 'state') { S = m.s; render(); }
-    });
-    hostConn.on('close', () => { if (mode === 'guest') retry('The host disconnected.'); });
+  if (!window.mqtt) return retry('Could not load the network library. Check your connection and reload.');
+  let key = Math.random().toString(36).slice(2, 12);
+  try {                                          // the same tab gets its seat back after a reload
+    key = sessionStorage.getItem('qwixx-key') || key;
+    sessionStorage.setItem('qwixx-key', key);
+  } catch { /* storage unavailable */ }
+  app.innerHTML = `<div class="panel center"><div class="spinner"></div><h2>Joining ${code}</h2><button data-do="home">Cancel</button></div>`;
+  joinTimer = setTimeout(() => retry('No answer from that room. Check the code and keep the host’s page open.'), 25000);
+  net = guestNet(code, key, () => net.send({ t: 'join', name }), m => {
+    heardAt = Date.now();
+    if (m.t === 'welcome') { myId = m.id; clearTimeout(joinTimer); }
+    else if (m.t === 'deny') retry(m.why);
+    else if (m.t === 'bye') retry('The host closed the room.');
+    else if (m.t === 'state' && (!S || m.s.v > S.v)) { S = m.s; render(); }
   });
+  beat = setInterval(() => {
+    if (!S) return;
+    net.send({ t: 'ping', v: S.v });
+    if (Date.now() - heardAt > 20000) $('#coach').textContent = 'Connection to the host lost. Trying to reconnect…';
+  }, 4000);
 }
 
 /* ---------- Sound (Web Audio, no files) ---------- */
@@ -279,7 +290,7 @@ function diceHTML() {
   const FACE = ['', '', 'rotateY(90deg)', 'rotateX(90deg)', 'rotateX(-90deg)', 'rotateY(-90deg)', 'rotateY(180deg)'];
   const SHOW = ['', '', 'rotateY(-90deg)', 'rotateX(-90deg)', 'rotateX(90deg)', 'rotateY(90deg)', 'rotateY(180deg)'];
   return S.dice.map((v, d) => {
-    if (d > 1 && S.closed[d - 2]) return '';
+    if (d > 1 && (S.closed[d - 2] || S.pending.includes(d - 2))) return '';
     const faces = [1, 2, 3, 4, 5, 6].map(n => `<div class="face" style="transform:${FACE[n]} translateZ(24px)">${
       [...Array(9).keys()].map(k => `<i class="${PIPS[n].split(' ').includes(String(k)) ? 'on' : ''}"></i>`).join('')}</div>`).join('');
     const name = d < 2 ? 'White' : COLORS[d - 2];
@@ -300,16 +311,17 @@ function sheetHTML(p) {
     }).join('');
     return `<div class="row r${r}">${cells}</div><div class="tally r${r}">${color}: ${marks.length} ✕ = ${score(p).rows[r]} pts</div>`;
   }).join('');
-  const pens = [0, 1, 2, 3].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
+  const pens = [0, 1, 2, 3, 4].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
   return `<div class="sheet"><div class="head"><b>${esc(p.name)}’s sheet</b><span class="total">${score(p).total} pts</span></div>${rows}<div class="pens">Missed Throws (-5) ${pens}</div></div>`;
 }
 
 function minisHTML(me) {
   return `<div class="minis">${S.players.filter(p => p !== me).map(p => `
-    <div class="mini ${p === S.players[S.active] ? 'active' : ''}"><b>${esc(p.name)}</b>
-    ${p.rows.map((r, i) => `<span class="chip r${i}" title="${COLORS[i]} crosses">${r.length}</span>`).join('')}
-    <div>Missed: ${p.pen}/4</div>
-    <small>${!p.connected ? 'Disconnected (bot playing)' : p.bot ? 'AI bot' : 'Connected'}${S.phase === 'white' && p.done ? ', ready' : ''}</small></div>`).join('')}</div>`;
+    <div class="mini ${p === S.players[S.active] ? 'active' : ''}"><b>${esc(p.name)} · ${score(p).total} pts</b>
+    ${p.rows.map((marks, r) => `<div class="mrow r${r}">${[...Array(12).keys()].map(i =>
+      `<i class="${marks.includes(i) ? 'x' : ''}">${marks.includes(i) ? '✕' : i === 11 ? '🔒' : value(r, i)}</i>`).join('')}</div>`).join('')}
+    <div>Missed: ${p.pen}/5</div>
+    <small>${!p.connected ? 'Disconnected' : p.bot ? 'AI bot' : 'Connected'}${S.phase === 'white' && p.done ? ', ready' : ''}</small></div>`).join('')}</div>`;
 }
 
 function resultsHTML() {
@@ -331,23 +343,29 @@ function render() {
       <button data-do="home">Leave</button></div></div>`;
     return;
   }
-  const me = viewer(), act = S.players[S.active], fresh = S.rollId !== lastRoll;
+  const me = viewer(), act = S.players[S.active], fresh = S.rollId !== lastRoll && !!S.dice;
+  if (fresh) {
+    rollStart = Date.now();
+    clearTimeout(rollTimer);
+    rollTimer = setTimeout(render, ROLL_MS + 30);
+  }
+  const elapsed = Date.now() - rollStart, rolling = elapsed < ROLL_MS;
   const canSkip = (S.phase === 'white' && !me.done) || (S.phase === 'color' && me === act);
-  $('#coach').textContent = coachText(me);
+  $('#coach').textContent = rolling ? 'The dice are rolling…' : coachText(me);
   app.innerHTML = `${S.phase === 'over' ? resultsHTML() : ''}
     <div class="track">${[['roll', '🎲 Roll'], ['white', '⚪ White dice'], ['color', '🌈 Color die']].map(([k, t]) => `<span class="${S.phase === k ? 'now' : ''}">${t}</span>`).join('')}</div>
     <p class="center" aria-live="polite">${esc(act.name)}’s turn. ${esc(S.log)}</p>
-    <div class="dice ${fresh ? 'rolling' : ''}">${diceHTML()}</div>
+    <div class="dice ${rolling ? 'rolling' : ''}" style="--skip:-${elapsed}ms">${diceHTML()}</div>
     <div class="line">
       ${S.phase === 'roll' && me === act ? '<button class="primary" data-do="roll">Roll dice</button>' : ''}
       ${canSkip ? `<button data-do="skip">${S.phase === 'white' ? 'Skip White Dice' : 'End turn'}</button>` : ''}
       ${S.phase !== 'over' ? '<button data-do="home">Quit</button>' : ''}
-    </div>${sheetHTML(me)}${minisHTML(me)}`;
+    </div><div class="${rolling ? 'busy' : ''}">${sheetHTML(me)}</div>${minisHTML(me)}`;
 
   // Sound cues from state changes
   const now = { marks: S.players.reduce((n, p) => n + p.rows.flat().length + p.pen, 0),
     locks: S.closed.filter(Boolean).length, over: S.phase === 'over' };
-  if (fresh) beep([180, 240, 160, 300, 220], 0.05, 'square');
+  if (fresh) beep([180, 240, 160, 300, 220, 170, 260, 150, 280, 200, 140, 320], 0.17, 'square');
   else if (now.over && !lastSeen.over) beep([523, 659, 784, 1047], 0.15);
   else if (now.locks > lastSeen.locks) beep([880, 660, 440], 0.1);
   else if (now.marks > lastSeen.marks) beep([620]);

@@ -37,7 +37,7 @@
   <section hidden>
     <p>The last number (12 for Red and Yellow, 2 for Green and Blue) needs at least <b>5 crosses</b> already in that row. It also crosses the lock, which counts as one more cross.</p>
     <div class="demo"><i class="x">10</i><i class="x">11</i><i class="x">12</i><i class="x">🔒</i></div>
-    <p>The row closes for everyone when the phase ends and its die leaves the game. Several players can lock it in the same Phase 1. The game ends after 2 locked rows or a 4th Missed Throw.</p>
+    <p>The row closes for everyone when the phase ends and its die leaves the game. Several players can lock it in the same Phase 1. The game ends after 2 locked rows or a 5th Missed Throw.</p>
   </section>
   <section hidden>
     <table><tr><th>Crosses</th><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td></tr>
@@ -49,8 +49,8 @@
   <button id="closeHelp">Close</button>
 </dialog>
 
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
-<script src="js/config.js"></script>
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="js/net.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
