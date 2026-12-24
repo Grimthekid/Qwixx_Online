@@ -1,0 +1,368 @@
+'use strict';
+/* Qwixx: static, peer-to-peer. The host (or the single device) owns the game state. */
+const COLORS = ['Red', 'Yellow', 'Green', 'Blue'];
+const PREFIX = 'qwixx-gh-';
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const value = (r, i) => (r < 2 ? i + 2 : 12 - i);      // index 0..10 -> printed number
+
+let S = null;            // shared game state
+let mode = null;         // 'solo' | 'local' | 'host' | 'guest'
+let myId = 0;
+let peer = null, hostConn = null, botTimer = null, notice = '';
+let conns = new Map();   // host only: player id -> connection
+let lastRoll = 0, lastSeen = { marks: 0, locks: 0, over: false };
+let coachOn = true, soundOn = true, audio = null;
+
+/* ---------- Rules ---------- */
+const newPlayer = (id, name, bot = false) =>
+  ({ id, name, bot, connected: true, rows: [[], [], [], []], pen: 0, done: false, marked: false });
+
+function newGame(players) {
+  return { phase: 'roll', active: 0, dice: null, rollId: 0, closed: [false, false, false, false],
+    pending: [], log: '', players: players.map(p => newPlayer(p.id, p.name, p.bot)) };
+}
+
+/* Left-to-right rule; the last number needs 5 crosses first. Index 11 is the lock. */
+function canMark(p, r, i) {
+  const row = p.rows[r];
+  const last = row.length ? row[row.length - 1] : -1;
+  return !S.closed[r] && i > last && i >= 0 && i <= 10 && (i < 10 || row.length >= 5);
+}
+
+/* All legal moves for a player right now, with the dice that produce them. */
+function legalMoves(p) {
+  const out = [];
+  if (!S || !p || !S.dice) return out;
+  const [w1, w2] = S.dice;
+  const white = S.phase === 'white' && !p.done;
+  const color = S.phase === 'color' && p === S.players[S.active];
+  if (!white && !color) return out;
+  for (let r = 0; r < 4; r++) for (let i = 0; i < 11; i++) {
+    if (!canMark(p, r, i)) continue;
+    const v = value(r, i), c = S.dice[r + 2];
+    let tip = '';
+    if (white && w1 + w2 === v) tip = `White (${w1}) + White (${w2}) = ${v}`;
+    if (color) {
+      const w = [w1, w2].find(x => x + c === v);
+      if (w !== undefined) tip = `White (${w}) + ${COLORS[r]} (${c}) = ${v}`;
+    }
+    if (tip) out.push({ r, i, tip });
+  }
+  return out;
+}
+
+/* Apply one validated action on the authoritative state. */
+function apply(id, a) {
+  const p = S.players.find(x => x.id === id);
+  if (!p || !a) return;
+  const act = S.players[S.active];
+
+  if (a.t === 'roll' && S.phase === 'roll' && p === act) {
+    S.dice = Array.from({ length: 6 }, () => 1 + Math.floor(Math.random() * 6));
+    S.rollId++; S.phase = 'white';
+    S.players.forEach(x => { x.done = false; x.marked = false; });
+  } else if (a.t === 'mark') {
+    if (!legalMoves(p).some(m => m.r === a.r && m.i === a.i)) return;
+    p.rows[a.r].push(a.i); p.marked = true;
+    if (a.i === 10) {                         // lock bonus
+      p.rows[a.r].push(11);
+      if (!S.pending.includes(a.r)) S.pending.push(a.r);
+      S.log = `${p.name} locked the ${COLORS[a.r]} row!`;
+    }
+    if (S.phase === 'white') { p.done = true; endWhite(); } else endTurn();
+  } else if (a.t === 'skip') {
+    if (S.phase === 'white' && !p.done) { p.done = true; endWhite(); }
+    else if (S.phase === 'color' && p === act) endTurn();
+  }
+}
+
+function closeRows() {
+  S.pending.forEach(r => (S.closed[r] = true));
+  S.pending = [];
+  const over = S.closed.filter(Boolean).length >= 2 || S.players.some(p => p.pen >= 4);
+  if (over) S.phase = 'over';
+  return over;
+}
+
+function endWhite() {
+  if (S.players.every(p => p.done) && !closeRows()) S.phase = 'color';
+}
+
+function endTurn() {
+  const act = S.players[S.active];
+  if (!act.marked) act.pen++;
+  if (closeRows()) return;
+  S.active = (S.active + 1) % S.players.length;
+  S.phase = 'roll';
+}
+
+function score(p) {
+  const rows = p.rows.map(r => r.length * (r.length + 1) / 2);
+  return { rows, pen: p.pen * -5, total: rows.reduce((a, b) => a + b, 0) - p.pen * 5 };
+}
+
+/* ---------- Bots: prefer moves that skip as few numbers as possible ---------- */
+function botAction(p) {
+  if (S.phase === 'roll') return { t: 'roll' };
+  const gap = m => m.i - (p.rows[m.r].length ? p.rows[m.r].at(-1) : -1) - 1;
+  const best = legalMoves(p).sort((a, b) => gap(a) - gap(b))[0];
+  const limit = S.phase === 'white' ? 1 : p.marked ? 2 : 4;
+  return best && (gap(best) <= limit || best.i === 10) ? { t: 'mark', r: best.r, i: best.i } : { t: 'skip' };
+}
+
+function scheduleBot() {
+  clearTimeout(botTimer);
+  if (mode === 'guest' || !S || S.phase === 'over' || S.phase === 'lobby') return;
+  const bot = S.phase === 'white'
+    ? S.players.find(p => p.bot && !p.done)
+    : [S.players[S.active]].find(p => p.bot);
+  if (bot) botTimer = setTimeout(() => { apply(bot.id, botAction(bot)); sync(); }, 900);
+}
+
+/* ---------- Networking ---------- */
+function sync() {
+  conns.forEach(c => c.open && c.send({ t: 'state', s: S }));
+  render();
+  scheduleBot();
+}
+
+function send(a) {
+  if (mode === 'guest') { if (hostConn?.open) hostConn.send({ t: 'act', a }); return; }
+  apply(viewer().id, a);
+  sync();
+}
+
+function reset() {
+  clearTimeout(botTimer);
+  peer?.destroy();
+  peer = hostConn = S = null;
+  conns = new Map(); myId = 0; lastRoll = 0; notice = '';
+}
+
+function createRoom(name) {
+  reset(); mode = 'host';
+  if (!window.Peer) return home('Could not load PeerJS. Check your connection and reload.');
+  const code = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.floor(Math.random() * 24)]).join('');
+  app.innerHTML = '<p class="panel">Creating room…</p>';
+  peer = new Peer(PREFIX + code);
+  peer.on('open', () => { S = { phase: 'lobby', code, players: [newPlayer(0, name)] }; render(); });
+  peer.on('error', e => e.type === 'unavailable-id' ? createRoom(name) : home(`Connection error: ${e.type}`));
+  let nextId = 1;
+  peer.on('connection', c => {
+    let id = null;
+    c.on('data', m => {
+      if (m.t === 'join' && id === null) {
+        if (S.phase !== 'lobby' || S.players.length >= 5) {
+          c.send({ t: 'deny', why: 'That room is full or the game has already started.' });
+          return;
+        }
+        id = nextId++;
+        conns.set(id, c);
+        S.players.push(newPlayer(id, String(m.name).slice(0, 14) || `Player ${id + 1}`));
+        c.send({ t: 'welcome', id });
+        sync();
+      } else if (m.t === 'act' && id !== null && S.phase !== 'lobby') { apply(id, m.a); sync(); }
+    });
+    c.on('close', () => {
+      if (!conns.delete(id)) return;
+      if (S.phase === 'lobby') S.players = S.players.filter(p => p.id !== id);
+      else {                                   // a bot takes over so the game never stalls
+        const p = S.players.find(x => x.id === id);
+        p.connected = false; p.bot = true;
+      }
+      sync();
+    });
+  });
+}
+
+function joinRoom(name, code) {
+  if (!/^[A-Z]{4}$/.test(code)) return home('Enter the 4-letter room code.');
+  reset(); mode = 'guest';
+  if (!window.Peer) return home('Could not load PeerJS. Check your connection and reload.');
+  app.innerHTML = '<p class="panel">Connecting…</p><div class="line"><button data-do="home">Cancel</button></div>';
+  peer = new Peer();
+  peer.on('error', e => home(e.type === 'peer-unavailable' ? 'No room with that code.' : `Connection error: ${e.type}`));
+  peer.on('open', () => {
+    hostConn = peer.connect(PREFIX + code, { reliable: true });
+    hostConn.on('open', () => hostConn.send({ t: 'join', name }));
+    hostConn.on('data', m => {
+      if (m.t === 'welcome') myId = m.id;
+      if (m.t === 'deny') home(m.why);
+      if (m.t === 'state') { S = m.s; render(); }
+    });
+    hostConn.on('close', () => { if (mode === 'guest') home('The host disconnected.'); });
+  });
+}
+
+/* ---------- Sound (Web Audio, no files) ---------- */
+function beep(freqs, step = 0.07, type = 'triangle') {
+  if (!soundOn || !audio) return;
+  freqs.forEach((f, k) => {
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + k * step;
+    o.type = type; o.frequency.value = f;
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + step * 1.5);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + step * 1.6);
+  });
+}
+
+/* ---------- Rendering ---------- */
+function viewer() {
+  if (mode !== 'local') return S.players.find(p => p.id === myId) || S.players[0];
+  if (S.phase !== 'white') return S.players[S.active];
+  const n = S.players.length;               // pass the device, starting with the roller
+  return S.players.map((_, k) => S.players[(S.active + k) % n]).find(p => !p.done);
+}
+
+function home(msg = '') {
+  reset(); mode = null; notice = msg;
+  $('#coach').textContent = '';
+  app.innerHTML = `
+  <div class="panel">
+    <p role="alert">${esc(notice)}</p>
+    <div class="line"><input id="name" maxlength="14" placeholder="Your nickname" aria-label="Nickname"></div>
+    <div class="line"><button class="primary" data-do="create">Create Room</button>
+      <input id="code" maxlength="4" size="6" placeholder="CODE" aria-label="Room code"><button data-do="join">Join Room</button></div>
+  </div>
+  <div class="panel line">
+    <label>Total players <select id="count"><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+    <button data-do="solo">Solo vs AI Bots</button><button data-do="local">Local Pass &amp; Play</button>
+  </div>`;
+}
+
+function coachText(me) {
+  const act = S.players[S.active], sum = S.dice ? S.dice[0] + S.dice[1] : 0;
+  const stuck = legalMoves(me).length ? '' : ' You have no legal move, so skip.';
+  if (S.phase === 'over') return 'Game over! See the final scores below.';
+  if (S.phase === 'roll') return me === act ? `${me.name}, roll the dice.` : `Waiting for ${act.name} to roll…`;
+  if (S.phase === 'white') return me.done
+    ? 'Phase 1: Waiting for the other players…'
+    : `Phase 1 (${me.name}): Everyone may cross off ${sum} (White + White) in any color, or skip.${stuck}`;
+  if (me !== act) return `Phase 2: Waiting for ${act.name} to combine 1 White + 1 Colored die…`;
+  return `Phase 2: Combine 1 White + 1 Colored die, or end your turn.${me.marked ? '' : ' Skipping now costs a Missed Throw (-5).'}${stuck}`;
+}
+
+function diceHTML() {
+  if (!S.dice) return '<p>The dice are ready.</p>';
+  const PIPS = ['', '4', '2 6', '2 4 6', '0 2 6 8', '0 2 4 6 8', '0 2 3 5 6 8'];
+  const FACE = ['', '', 'rotateY(90deg)', 'rotateX(90deg)', 'rotateX(-90deg)', 'rotateY(-90deg)', 'rotateY(180deg)'];
+  const SHOW = ['', '', 'rotateY(-90deg)', 'rotateX(-90deg)', 'rotateX(90deg)', 'rotateY(90deg)', 'rotateY(180deg)'];
+  return S.dice.map((v, d) => {
+    if (d > 1 && S.closed[d - 2]) return '';
+    const faces = [1, 2, 3, 4, 5, 6].map(n => `<div class="face" style="transform:${FACE[n]} translateZ(24px)">${
+      [...Array(9).keys()].map(k => `<i class="${PIPS[n].split(' ').includes(String(k)) ? 'on' : ''}"></i>`).join('')}</div>`).join('');
+    const name = d < 2 ? 'White' : COLORS[d - 2];
+    return `<div class="die d${d}" role="img" aria-label="${name} die: ${v}" style="transform:translateZ(-24px) ${SHOW[v]}">${faces}</div>`;
+  }).join('');
+}
+
+function sheetHTML(p) {
+  const moves = legalMoves(p);
+  const rows = COLORS.map((color, r) => {
+    const marks = p.rows[r], last = marks.length ? marks.at(-1) : -1;
+    const cells = [...Array(12).keys()].map(i => {
+      const m = moves.find(x => x.r === r && x.i === i), x = marks.includes(i);
+      const label = i === 11 ? '🔒' : value(r, i);
+      return `<button class="cell ${x ? 'x' : (i < last || S.closed[r]) ? 'dead' : ''} ${m ? 'legal' : ''}"
+        ${m ? `data-r="${r}" data-i="${i}" data-tip="${m.tip}"` : 'disabled'}
+        aria-label="${color} ${label}${x ? ', crossed' : ''}">${label}</button>`;
+    }).join('');
+    return `<div class="row r${r}">${cells}</div>`;
+  }).join('');
+  const pens = [0, 1, 2, 3].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
+  return `<div class="sheet"><b>${esc(p.name)}’s sheet</b>${rows}<div class="pens">Missed Throws (-5) ${pens}</div></div>`;
+}
+
+function minisHTML(me) {
+  return `<div class="minis">${S.players.filter(p => p !== me).map(p => `
+    <div class="mini ${p === S.players[S.active] ? 'active' : ''}"><b>${esc(p.name)}</b>
+    ${p.rows.map((r, i) => `<span class="chip r${i}" title="${COLORS[i]} crosses">${r.length}</span>`).join('')}
+    <div>Missed: ${p.pen}/4</div>
+    <small>${!p.connected ? 'Disconnected (bot playing)' : p.bot ? 'AI bot' : 'Connected'}${S.phase === 'white' && p.done ? ', ready' : ''}</small></div>`).join('')}</div>`;
+}
+
+function resultsHTML() {
+  const res = S.players.map(p => ({ p, ...score(p) })).sort((a, b) => b.total - a.total);
+  const winners = res.filter(x => x.total === res[0].total).map(x => esc(x.p.name)).join(' & ');
+  return `<div class="panel"><h2>${winners} ${res.filter(x => x.total === res[0].total).length > 1 ? 'tie!' : 'wins!'}</h2>
+    <div class="sheet scroll"><table><tr><th>Player</th>${COLORS.map(c => `<th>${c}</th>`).join('')}<th>Penalties</th><th>Total</th></tr>
+    ${res.map(x => `<tr><th>${esc(x.p.name)}</th>${x.rows.map(v => `<td>${v}</td>`).join('')}<td>${x.pen}</td><td><b>${x.total}</b></td></tr>`).join('')}</table></div>
+    <div class="line">${mode === 'guest' ? 'Waiting for the host to start a new game…' : '<button class="primary" data-do="again">Play Again</button>'}<button data-do="home">Main menu</button></div></div>`;
+}
+
+function render() {
+  if (!S) return;
+  if (S.phase === 'lobby') {
+    $('#coach').textContent = 'Share the room code. The host starts once 2 to 5 players have joined.';
+    app.innerHTML = `<div class="panel line"><span>Room code</span><strong class="code">${S.code}</strong></div>
+      <div class="panel">${S.players.map(p => `<p>${esc(p.name)}${p.id === 0 ? ' (host)' : ''}</p>`).join('')}
+      <div class="line">${mode === 'host' ? `<button class="primary" data-do="start" ${S.players.length < 2 ? 'disabled' : ''}>Start game</button>` : 'Waiting for the host…'}
+      <button data-do="home">Leave</button></div></div>`;
+    return;
+  }
+  const me = viewer(), act = S.players[S.active], fresh = S.rollId !== lastRoll;
+  const canSkip = (S.phase === 'white' && !me.done) || (S.phase === 'color' && me === act);
+  $('#coach').textContent = coachText(me);
+  app.innerHTML = `${S.phase === 'over' ? resultsHTML() : ''}
+    <p aria-live="polite">${esc(act.name)}’s turn. ${esc(S.log)}</p>
+    <div class="dice ${fresh ? 'rolling' : ''}">${diceHTML()}</div>
+    <div class="line">
+      ${S.phase === 'roll' && me === act ? '<button class="primary" data-do="roll">Roll dice</button>' : ''}
+      ${canSkip ? `<button data-do="skip">${S.phase === 'white' ? 'Skip White Dice' : 'End turn'}</button>` : ''}
+      ${S.phase !== 'over' ? '<button data-do="home">Quit</button>' : ''}
+    </div>${sheetHTML(me)}${minisHTML(me)}`;
+
+  // Sound cues from state changes
+  const now = { marks: S.players.reduce((n, p) => n + p.rows.flat().length + p.pen, 0),
+    locks: S.closed.filter(Boolean).length, over: S.phase === 'over' };
+  if (fresh) beep([180, 240, 160, 300, 220], 0.05, 'square');
+  else if (now.over && !lastSeen.over) beep([523, 659, 784, 1047], 0.15);
+  else if (now.locks > lastSeen.locks) beep([880, 660, 440], 0.1);
+  else if (now.marks > lastSeen.marks) beep([620]);
+  lastSeen = now; lastRoll = S.rollId;
+}
+
+/* ---------- Events ---------- */
+document.addEventListener('click', e => {
+  audio ||= window.AudioContext ? new AudioContext() : null;
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.r) return send({ t: 'mark', r: +b.dataset.r, i: +b.dataset.i });
+  const d = b.dataset.do;
+  if (d === 'roll' || d === 'skip') return send({ t: d });
+  if (d === 'home') return home();
+  if (d === 'create') return createRoom($('#name').value.trim() || 'Host');
+  if (d === 'join') return joinRoom($('#name').value.trim() || 'Guest', $('#code').value.trim().toUpperCase());
+  if (d === 'solo' || d === 'local') {
+    const n = +$('#count').value, name = $('#name').value.trim() || 'You';
+    reset(); mode = d;
+    S = newGame([...Array(n).keys()].map(k => d === 'local'
+      ? { id: k, name: k === 0 && name !== 'You' ? name : `Player ${k + 1}` }
+      : { id: k, name: k === 0 ? name : `Bot ${k}`, bot: k > 0 }));
+    return sync();
+  }
+  if (d === 'start' && S.players.length >= 2) { S = newGame(S.players); return sync(); }
+  if (d === 'again') {
+    S = newGame(S.players.filter(p => mode !== 'host' || p.connected));
+    lastRoll = 0;
+    return sync();
+  }
+});
+
+$('#helpBtn').onclick = () => $('#help').showModal();
+$('#closeHelp').onclick = () => $('#help').close();
+document.querySelectorAll('[data-tab]').forEach(t => (t.onclick = () => {
+  document.querySelectorAll('#help section').forEach((s, k) => (s.hidden = k !== +t.dataset.tab));
+  document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('sel', x === t));
+}));
+$('#coachBtn').onclick = e => {
+  coachOn = !coachOn;
+  $('#coach').classList.toggle('off', !coachOn);
+  e.target.textContent = `Coach: ${coachOn ? 'On' : 'Off'}`;
+};
+$('#soundBtn').onclick = e => { soundOn = !soundOn; e.target.textContent = `Sound: ${soundOn ? 'On' : 'Off'}`; };
+
+home();

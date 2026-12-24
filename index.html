@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Qwixx Online</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Qwixx</h1>
+  <nav>
+    <button id="helpBtn">How to Play</button>
+    <button id="coachBtn">Coach: On</button>
+    <button id="soundBtn">Sound: On</button>
+  </nav>
+</header>
+<div id="coach" role="status"></div>
+<main id="app"></main>
+
+<dialog id="help">
+  <div class="tabs">
+    <button data-tab="0">1. Objective</button><button data-tab="1">2. Turn Phases</button>
+    <button data-tab="2">3. Locking Rows</button><button data-tab="3">4. Scoring Table</button>
+  </div>
+  <section>
+    <p>Score the most points by crossing off numbers in four colored rows. Cross from <b>left to right</b>. Anything you jump over is gone for good.</p>
+    <div class="demo"><i class="x">2</i><i class="dead">3</i><i class="dead">4</i><i class="x">5</i><i>6</i><i>7</i></div>
+  </section>
+  <section hidden>
+    <p><b>Phase 1:</b> the active player rolls. Everyone may cross off the sum of the two white dice in any open row, or skip.</p>
+    <div class="demo"><i>White 4</i>+<i>White 3</i>= <i class="x">7</i></div>
+    <p><b>Phase 2:</b> only the active player may add one white die to one colored die and cross that sum in the matching row.</p>
+    <div class="demo"><i>White 4</i>+<i class="r0">Red 5</i>= <i class="x">9</i></div>
+    <p>If the active player crosses nothing in either phase, they take a Missed Throw (-5).</p>
+  </section>
+  <section hidden>
+    <p>The last number (12 for Red and Yellow, 2 for Green and Blue) needs at least <b>5 crosses</b> already in that row. It also crosses the lock, which counts as one more cross.</p>
+    <div class="demo"><i class="x">10</i><i class="x">11</i><i class="x">12</i><i class="x">🔒</i></div>
+    <p>The row closes for everyone when the phase ends and its die leaves the game. Several players can lock it in the same Phase 1. The game ends after 2 locked rows or a 4th Missed Throw.</p>
+  </section>
+  <section hidden>
+    <table><tr><th>Crosses</th><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td></tr>
+    <tr><th>Points</th><td>1</td><td>3</td><td>6</td><td>10</td><td>15</td><td>21</td></tr>
+    <tr><th>Crosses</th><td>7</td><td>8</td><td>9</td><td>10</td><td>11</td><td>12</td></tr>
+    <tr><th>Points</th><td>28</td><td>36</td><td>45</td><td>55</td><td>66</td><td>78</td></tr></table>
+    <p>Each Missed Throw costs 5 points.</p>
+  </section>
+  <button id="closeHelp">Close</button>
+</dialog>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
