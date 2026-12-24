@@ -1,5 +1,11 @@
 'use strict';
 /* Qwixx: static, peer-to-peer. The host (or the single device) owns the game state. */
+const peerOptions = () => ({ config: { iceServers: [
+  { urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] },
+  ...(window.TURN_SERVERS || [])
+] } });
+let joinTimer = null;
+const invited = (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 4);
 const COLORS = ['Red', 'Yellow', 'Green', 'Blue'];
 const PREFIX = 'qwixx-gh-';
 const $ = s => document.querySelector(s);
@@ -135,7 +141,8 @@ function send(a) {
 }
 
 function reset() {
-  clearTimeout(botTimer);
+  mode = null;                     // silences close events fired by destroy()
+  clearTimeout(botTimer); clearTimeout(joinTimer);
   peer?.destroy();
   peer = hostConn = S = null;
   conns = new Map(); myId = 0; lastRoll = 0; notice = '';
@@ -146,9 +153,14 @@ function createRoom(name) {
   if (!window.Peer) return home('Could not load PeerJS. Check your connection and reload.');
   const code = Array.from({ length: 4 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.floor(Math.random() * 24)]).join('');
   app.innerHTML = '<p class="panel">Creating room…</p>';
-  peer = new Peer(PREFIX + code);
+  peer = new Peer(PREFIX + code, peerOptions());
+  // Phones drop the signaling socket in the background: reconnect so guests can still find the room.
+  peer.on('disconnected', () => setTimeout(() => mode === 'host' && peer && !peer.destroyed && peer.reconnect(), 1000));
   peer.on('open', () => { S = { phase: 'lobby', code, players: [newPlayer(0, name)] }; render(); });
-  peer.on('error', e => e.type === 'unavailable-id' ? createRoom(name) : home(`Connection error: ${e.type}`));
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id' && !S) createRoom(name);
+    else if (!S) home(`Connection error: ${e.type}. Please try again.`);
+  });
   let nextId = 1;
   peer.on('connection', c => {
     let id = null;
@@ -166,7 +178,7 @@ function createRoom(name) {
       } else if (m.t === 'act' && id !== null && S.phase !== 'lobby') { apply(id, m.a); sync(); }
     });
     c.on('close', () => {
-      if (!conns.delete(id)) return;
+      if (mode !== 'host' || !conns.delete(id)) return;
       if (S.phase === 'lobby') S.players = S.players.filter(p => p.id !== id);
       else {                                   // a bot takes over so the game never stalls
         const p = S.players.find(x => x.id === id);
@@ -178,21 +190,37 @@ function createRoom(name) {
 }
 
 function joinRoom(name, code) {
-  if (!/^[A-Z]{4}$/.test(code)) return home('Enter the 4-letter room code.');
+  const retry = msg => home(msg, name, code);
+  if (!/^[A-Z]{4}$/.test(code)) return retry('Enter the 4-letter room code.');
   reset(); mode = 'guest';
-  if (!window.Peer) return home('Could not load PeerJS. Check your connection and reload.');
-  app.innerHTML = '<p class="panel">Connecting…</p><div class="line"><button data-do="home">Cancel</button></div>';
-  peer = new Peer();
-  peer.on('error', e => home(e.type === 'peer-unavailable' ? 'No room with that code.' : `Connection error: ${e.type}`));
+  if (!window.Peer) return retry('Could not load PeerJS. Check your connection and reload.');
+  let stage = 0;
+  const STEPS = ['Reaching the matchmaking server', 'Connecting to the host', 'Entering the room'];
+  const progress = n => {
+    stage = n;
+    app.innerHTML = `<div class="panel center"><div class="spinner"></div><h2>Joining ${code}</h2>
+      <ol class="steps">${STEPS.map((t, k) => `<li class="${k < n ? 'ok' : k === n ? 'now' : ''}">${t}</li>`).join('')}</ol>
+      <button data-do="home">Cancel</button></div>`;
+  };
+  progress(0);
+  joinTimer = setTimeout(() => retry([
+    'The matchmaking server did not answer. Try again in a moment.',
+    'Could not reach the host. Keep the host tab open and visible, or try the same Wi-Fi. Some networks need a TURN server (see README).',
+    'The host did not reply. Ask them to reload and create a new room.'][stage]), 15000);
+  peer = new Peer(peerOptions());
+  peer.on('error', e => retry(e.type === 'peer-unavailable' ? 'No room with that code. Check it with the host.' : `Connection error: ${e.type}`));
   peer.on('open', () => {
-    hostConn = peer.connect(PREFIX + code, { reliable: true });
-    hostConn.on('open', () => hostConn.send({ t: 'join', name }));
+    if (hostConn) return;
+    progress(1);
+    hostConn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
+    hostConn.on('open', () => { progress(2); hostConn.send({ t: 'join', name }); });
+    hostConn.on('iceStateChanged', st => st === 'failed' && retry('Your networks block a direct connection. Try the same Wi-Fi or add a TURN server (see README).'));
     hostConn.on('data', m => {
-      if (m.t === 'welcome') myId = m.id;
-      if (m.t === 'deny') home(m.why);
+      if (m.t === 'welcome') { myId = m.id; clearTimeout(joinTimer); }
+      if (m.t === 'deny') retry(m.why);
       if (m.t === 'state') { S = m.s; render(); }
     });
-    hostConn.on('close', () => { if (mode === 'guest') home('The host disconnected.'); });
+    hostConn.on('close', () => { if (mode === 'guest') retry('The host disconnected.'); });
   });
 }
 
@@ -217,19 +245,19 @@ function viewer() {
   return S.players.map((_, k) => S.players[(S.active + k) % n]).find(p => !p.done);
 }
 
-function home(msg = '') {
-  reset(); mode = null; notice = msg;
+function home(msg = '', name = '', code = invited) {
+  reset(); notice = msg;
   $('#coach').textContent = '';
+  const tiles = [...'QWIXX'].map((l, k) => `<span class="tile r${k % 4}">${l}</span>`).join('');
   app.innerHTML = `
-  <div class="panel">
-    <p role="alert">${esc(notice)}</p>
-    <div class="line"><input id="name" maxlength="14" placeholder="Your nickname" aria-label="Nickname"></div>
-    <div class="line"><button class="primary" data-do="create">Create Room</button>
-      <input id="code" maxlength="4" size="6" placeholder="CODE" aria-label="Room code"><button data-do="join">Join Room</button></div>
-  </div>
-  <div class="panel line">
-    <label>Total players <select id="count"><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
-    <button data-do="solo">Solo vs AI Bots</button><button data-do="local">Local Pass &amp; Play</button>
+  <div class="hero">${tiles}<p>Roll. Cross. Lock. 2 to 5 players.</p></div>
+  ${notice ? `<p class="alert" role="alert">⚠️ ${esc(notice)}</p>` : ''}
+  <div class="line"><input id="name" maxlength="14" value="${esc(name)}" placeholder="Your nickname" aria-label="Nickname"></div>
+  <div class="cards">
+    <div class="card r0"><b>🏠</b><h2>Host a game</h2><p>Get a code and invite friends.</p><button data-do="create">Create Room</button></div>
+    <div class="card r3"><b>🤝</b><h2>Join friends</h2><input id="code" maxlength="4" size="6" value="${esc(code)}" placeholder="CODE" aria-label="Room code"><button data-do="join">Join Room</button></div>
+    <div class="card r2"><b>🎲</b><h2>This device</h2><label>Players <select id="count"><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+      <button data-do="solo">Solo vs AI Bots</button><button data-do="local">Local Pass &amp; Play</button></div>
   </div>`;
 }
 
@@ -270,10 +298,10 @@ function sheetHTML(p) {
         ${m ? `data-r="${r}" data-i="${i}" data-tip="${m.tip}"` : 'disabled'}
         aria-label="${color} ${label}${x ? ', crossed' : ''}">${label}</button>`;
     }).join('');
-    return `<div class="row r${r}">${cells}</div>`;
+    return `<div class="row r${r}">${cells}</div><div class="tally r${r}">${color}: ${marks.length} ✕ = ${score(p).rows[r]} pts</div>`;
   }).join('');
   const pens = [0, 1, 2, 3].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
-  return `<div class="sheet"><b>${esc(p.name)}’s sheet</b>${rows}<div class="pens">Missed Throws (-5) ${pens}</div></div>`;
+  return `<div class="sheet"><div class="head"><b>${esc(p.name)}’s sheet</b><span class="total">${score(p).total} pts</span></div>${rows}<div class="pens">Missed Throws (-5) ${pens}</div></div>`;
 }
 
 function minisHTML(me) {
@@ -297,8 +325,8 @@ function render() {
   if (!S) return;
   if (S.phase === 'lobby') {
     $('#coach').textContent = 'Share the room code. The host starts once 2 to 5 players have joined.';
-    app.innerHTML = `<div class="panel line"><span>Room code</span><strong class="code">${S.code}</strong></div>
-      <div class="panel">${S.players.map(p => `<p>${esc(p.name)}${p.id === 0 ? ' (host)' : ''}</p>`).join('')}
+    app.innerHTML = `<div class="panel line"><span>Room code</span><strong class="code">${S.code}</strong><button data-do="invite">Copy invite link</button></div>
+      <div class="panel">${S.players.map((p, k) => `<p><span class="avatar r${k % 4}">${esc(p.name[0] || '?')}</span> ${esc(p.name)}${p.id === 0 ? ' 👑' : ''}</p>`).join('')}
       <div class="line">${mode === 'host' ? `<button class="primary" data-do="start" ${S.players.length < 2 ? 'disabled' : ''}>Start game</button>` : 'Waiting for the host…'}
       <button data-do="home">Leave</button></div></div>`;
     return;
@@ -307,7 +335,8 @@ function render() {
   const canSkip = (S.phase === 'white' && !me.done) || (S.phase === 'color' && me === act);
   $('#coach').textContent = coachText(me);
   app.innerHTML = `${S.phase === 'over' ? resultsHTML() : ''}
-    <p aria-live="polite">${esc(act.name)}’s turn. ${esc(S.log)}</p>
+    <div class="track">${[['roll', '🎲 Roll'], ['white', '⚪ White dice'], ['color', '🌈 Color die']].map(([k, t]) => `<span class="${S.phase === k ? 'now' : ''}">${t}</span>`).join('')}</div>
+    <p class="center" aria-live="polite">${esc(act.name)}’s turn. ${esc(S.log)}</p>
     <div class="dice ${fresh ? 'rolling' : ''}">${diceHTML()}</div>
     <div class="line">
       ${S.phase === 'roll' && me === act ? '<button class="primary" data-do="roll">Roll dice</button>' : ''}
@@ -332,6 +361,11 @@ document.addEventListener('click', e => {
   if (!b) return;
   if (b.dataset.r) return send({ t: 'mark', r: +b.dataset.r, i: +b.dataset.i });
   const d = b.dataset.do;
+  if (d === 'invite') {
+    const url = `${location.origin}${location.pathname}?room=${S.code}`;
+    navigator.clipboard?.writeText(url).then(() => (b.textContent = 'Link copied ✓'), () => prompt('Copy this link:', url));
+    return;
+  }
   if (d === 'roll' || d === 'skip') return send({ t: d });
   if (d === 'home') return home();
   if (d === 'create') return createRoom($('#name').value.trim() || 'Host');
