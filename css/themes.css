@@ -1,0 +1,14 @@
+header select{background:var(--surface);color:var(--paper);border-color:var(--line)}
+#sky{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:15;opacity:.55}
+#sky span{position:absolute;top:-40px;color:#fff;animation:drift linear infinite}
+@keyframes drift{to{transform:translate(40px,110vh) rotate(360deg)}}
+body[data-theme=christmas]{--bg:#0b2a22;--accent:#f2cc60;background:radial-gradient(ellipse at 50% -10%,#8c1f2e,#0b2a22 65%) fixed #0b2a22;--surface:#12382e}
+body[data-theme=halloween]{--bg:#170d24;--accent:#ff8a1f;--surface:#2a1a3d;background:radial-gradient(ellipse at 50% -10%,#6a2c7a,#170d24 65%) fixed #170d24}
+body[data-theme=newyear]{--bg:#0d0d24;--accent:#ffd86b;--surface:#1d1d42;background:radial-gradient(ellipse at 50% -10%,#3b3480,#0d0d24 65%) fixed #0d0d24}
+body[data-theme=valentine]{--bg:#3a0f25;--accent:#ff9bb8;--surface:#541a37;background:radial-gradient(ellipse at 50% -10%,#a12b5c,#3a0f25 65%) fixed #3a0f25}
+body[data-theme=easter]{--bg:#244a4a;--accent:#ffe08a;--surface:#31605c;background:radial-gradient(ellipse at 50% -10%,#7d6aa8,#244a4a 65%) fixed #244a4a}
+body[data-theme=summer]{--bg:#0c4a66;--accent:#ffd04d;--surface:#12607f;background:radial-gradient(ellipse at 50% -10%,#e0803c,#0c4a66 65%) fixed #0c4a66}
+body[data-theme=christmas] .dice{background:radial-gradient(#b02a3a,#6d1420);border-color:#1f5c3d}
+body[data-theme=halloween] .dice{background:radial-gradient(#4b2566,#1f0f2e);border-color:#c45f0a}
+body[data-theme=christmas] h1::after{content:" 🎄"}body[data-theme=halloween] h1::after{content:" 🎃"}
+@media(prefers-reduced-motion:reduce){#sky{display:none}}

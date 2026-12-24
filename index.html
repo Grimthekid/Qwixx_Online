@@ -5,12 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Qwixx Online</title>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="css/style.css?v=7">
+<link rel="stylesheet" href="css/style.css?v=8">
+<link rel="stylesheet" href="css/themes.css?v=8">
 </head>
 <body>
 <header>
-  <h1>Qwixx <small style="font-size:.7rem;opacity:.6">v7</small></h1>
+  <h1>Qwixx <small style="font-size:.7rem;opacity:.6">v8</small></h1>
   <nav>
+    <select id="theme" aria-label="Theme"></select>
     <button id="helpBtn">How to Play</button>
     <button id="coachBtn">Coach: On</button>
     <button id="soundBtn">Sound: On</button>
@@ -51,7 +53,9 @@
 </dialog>
 
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
-<script src="js/net.js?v=7"></script>
-<script src="js/app.js?v=7"></script>
+<script src="js/net.js?v=8"></script>
+<script src="js/app.js?v=8"></script>
+<div id="sky" aria-hidden="true"></div>
+<script src="js/themes.js?v=8"></script>
 </body>
 </html>

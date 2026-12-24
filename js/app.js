@@ -6,7 +6,35 @@ const COLORS = ['Red', 'Yellow', 'Green', 'Blue'];
 const $ = s => document.querySelector(s);
 const app = $('#app');
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const value = (r, i) => (r < 2 ? i + 2 : 12 - i);      // index 0..10 -> printed number
+const value = (r, i) => S.layout[r][i];          // index 0..10 -> printed number
+
+const VARIANTS = {
+  classic: { label: 'Classic', info: 'The original rows.', need: 5, maxPen: 4 },
+  mirror:  { label: 'Mirror', info: 'Red and Yellow count down, Green and Blue count up.', need: 5, maxPen: 4 },
+  mixed:   { label: 'Mixed Numbers', info: 'Each row is shuffled. The last number locks it.', need: 5, maxPen: 4 },
+  sprint:  { label: 'Sprint', info: 'Lock with 4 crosses. 3 Missed Throws end the game.', need: 4, maxPen: 3 }
+};
+let variantPick = 'classic';
+const rules = () => VARIANTS[S.variant];
+
+function makeLayout(variant) {
+  return [0, 1, 2, 3].map(r => {
+    const row = Array.from({ length: 11 }, (_, i) => i + 2);
+    if (variant === 'mixed') {
+      for (let i = 10; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [row[i], row[j]] = [row[j], row[i]];
+      }
+    } else if ((r >= 2) !== (variant === 'mirror')) row.reverse();
+    return row;
+  });
+}
+
+function variantHTML() {
+  return `<label>Variant <select id="variant">${Object.entries(VARIANTS).map(([k, v]) =>
+    `<option value="${k}" title="${v.info}" ${k === variantPick ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
+    <small id="variantInfo">${VARIANTS[variantPick].info}</small>`;
+}
 
 let S = null;            // shared game state
 let mode = null;         // 'solo' | 'local' | 'host' | 'guest'
@@ -101,7 +129,7 @@ function openingHTML() {
 const waitingToRoll = () => S.players.filter(p => S.open.pool.includes(p.id) && !S.open.rolls[p.id]);
 
 function newGame(players) {
-  return pickStarter({ phase: 'roll', active: 0, dice: null, rollId: 0, closed: [false, false, false, false],
+  return pickStarter({ variant: variantPick, layout: makeLayout(variantPick), phase: 'roll', active: 0, dice: null, rollId: 0, closed: [false, false, false, false],
     pending: [], log: '', players: players.map(p => newPlayer(p.id, p.name, p.bot)) });
 }
 
@@ -109,7 +137,7 @@ function newGame(players) {
 function canMark(p, r, i) {
   const row = p.rows[r];
   const last = row.length ? row[row.length - 1] : -1;
-  return !S.closed[r] && i > last && i >= 0 && i <= 10 && (i < 10 || row.length >= 5);
+  return !S.closed[r] && i > last && i >= 0 && i <= 10 && (i < 10 || row.length >= rules().need);
 }
 
 /* All legal moves for a player right now, with the dice that produce them. */
@@ -163,7 +191,7 @@ function apply(id, a) {
 function closeRows() {
   S.pending.forEach(r => (S.closed[r] = true));
   S.pending = [];
-  const over = S.closed.filter(Boolean).length >= 2 || S.players.some(p => p.pen >= 4);
+  const over = S.closed.filter(Boolean).length >= 2 || S.players.some(p => p.pen >= rules().maxPen);
   if (over) S.phase = 'over';
   return over;
 }
@@ -383,6 +411,7 @@ function home(msg = '', name = '', code = invited) {
     <div class="card r0"><b>🏠</b><h2>Host a game</h2><p>Get a code and invite friends.</p><button data-do="create">Create Room</button></div>
     <div class="card r3"><b>🤝</b><h2>Join friends</h2><input id="code" maxlength="4" size="6" value="${esc(code)}" placeholder="CODE" aria-label="Room code"><button data-do="join">Join Room</button></div>
     <div class="card r2"><b>🎲</b><h2>This device</h2><label>Players <select id="count"><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+      ${variantHTML()}
       ${starterHTML(['Player 1 (you)', 'Player 2', 'Player 3', 'Player 4', 'Player 5'])}
       <button data-do="solo">Solo vs AI Bots</button><button data-do="local">Local Pass &amp; Play</button></div>
   </div>`;
@@ -428,7 +457,7 @@ function sheetHTML(p) {
     }).join('');
     return `<div class="row r${r}">${cells}</div><div class="tally r${r}">${color}: ${marks.length} ✕ = ${score(p).rows[r]} pts</div>`;
   }).join('');
-  const pens = [0, 1, 2, 3].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
+  const pens = [...Array(rules().maxPen).keys()].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
   return `<div class="sheet"><div class="head"><b>${esc(p.name)}’s sheet</b><span class="total">${score(p).total} pts</span></div>${rows}<div class="pens">Missed Throws (-5) ${pens}</div></div>`;
 }
 
@@ -437,7 +466,7 @@ function minisHTML(me) {
     <div class="mini ${p === S.players[S.active] ? 'active' : ''}"><b>${esc(p.name)} · ${score(p).total} pts</b>
     ${p.rows.map((marks, r) => `<div class="mrow r${r}">${[...Array(12).keys()].map(i =>
       `<i class="${marks.includes(i) ? `x ${isNew(`m${p.id}-${r}-${i}`) ? 'new' : ''}` : ''}">${marks.includes(i) ? '✕' : i === 11 ? '🔒' : value(r, i)}</i>`).join('')}</div>`).join('')}
-    <div>Missed: ${p.pen}/4</div>
+    <div>Missed: ${p.pen}/${rules().maxPen}</div>
     <small>${!p.connected ? 'Disconnected' : p.bot ? 'AI bot' : 'Connected'}${S.phase === 'white' && p.done ? ', ready' : ''}</small></div>`).join('')}</div>`;
 }
 
@@ -456,7 +485,7 @@ function render() {
     $('#coach').textContent = 'Share the room code. The host starts once 2 to 5 players have joined.';
     app.innerHTML = `<div class="panel line"><span>Room code</span><strong class="code">${S.code}</strong><button data-do="invite">Copy invite link</button></div>
       <div class="panel">${S.players.map((p, k) => `<p><span class="avatar r${k % 4}">${esc(p.name[0] || '?')}</span> ${esc(p.name)}${p.id === 0 ? ' 👑' : ''}</p>`).join('')}
-      <div class="line">${mode === 'host' ? `${starterHTML(S.players.map(p => p.name))}<button class="primary" data-do="start" ${S.players.length < 2 ? 'disabled' : ''}>Start game</button>` : 'Waiting for the host…'}
+      <div class="line">${mode === 'host' ? `${variantHTML()}${starterHTML(S.players.map(p => p.name))}<button class="primary" data-do="start" ${S.players.length < 2 ? 'disabled' : ''}>Start game</button>` : 'Waiting for the host…'}
       <button data-do="home">Leave</button></div></div>`;
     return;
   }
@@ -481,6 +510,7 @@ function render() {
   $('#coach').textContent = rolling ? 'The dice are rolling…' : coachText(me);
   app.innerHTML = `${S.phase === 'over' ? resultsHTML() : ''}
     <div class="track">${[['roll', '🎲 Roll'], ['white', '⚪ White dice'], ['color', '🌈 Color die']].map(([k, t]) => `<span class="${S.phase === k ? 'now' : ''}">${t}</span>`).join('')}</div>
+    <p class="center"><b>${rules().label}</b>: ${rules().info}</p>
     <p class="center" aria-live="polite">${S.phase === 'opening' ? '' : `${esc(act.name)}’s turn. `}${esc(S.log)}</p>
     <div class="dice ${rolling ? 'rolling' : ''}" style="--skip:-${elapsed}ms">${S.phase === 'opening' || (!S.dice && S.open) ? openingHTML() : diceHTML()}</div>
     <div class="line">
@@ -543,7 +573,12 @@ document.addEventListener('click', e => {
   }
 });
 
-document.addEventListener('change', e => { if (e.target.id === 'starter') startPick = e.target.value; });
+document.addEventListener('change', e => { if (e.target.id === 'starter') startPick = e.target.value;
+  if (e.target.id === 'variant') {
+    variantPick = e.target.value;
+    $('#variantInfo').textContent = VARIANTS[variantPick].info;
+  }
+});
 $('#helpBtn').onclick = () => $('#help').showModal();
 $('#closeHelp').onclick = () => $('#help').close();
 document.querySelectorAll('[data-tab]').forEach(t => (t.onclick = () => {
