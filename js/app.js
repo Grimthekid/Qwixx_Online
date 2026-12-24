@@ -22,9 +22,39 @@ let coachOn = true, soundOn = true, audio = null;
 const newPlayer = (id, name, bot = false) =>
   ({ id, name, bot, connected: true, rows: [[], [], [], []], pen: 0, done: false, marked: false });
 
+let startPick = 'random';      // 'random', 'high' or a seat number
+
+function starterHTML(names) {
+  const options = [['random', 'Random'], ['high', 'Highest dice roll'], ...names.map((n, k) => [String(k), n])];
+  return `<label>Who starts? <select id="starter">${options.map(([v, t]) =>
+    `<option value="${v}" ${v === startPick ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+}
+
+/* Sets the first active player and announces how they were picked. */
+function pickStarter(game) {
+  const ps = game.players;
+  let first = Number(startPick);
+  const rolls = [];
+  if (startPick === 'random') first = Math.floor(Math.random() * ps.length);
+  if (startPick === 'high') {
+    const die = () => 1 + Math.floor(Math.random() * 6);
+    let tied = ps.map((_, k) => k);
+    while (tied.length > 1) {                    // tied leaders roll again
+      const round = tied.map(k => ({ k, total: die() + die() }));
+      rolls.push(round.map(x => `${ps[x.k].name} ${x.total}`).join(', '));
+      const best = Math.max(...round.map(x => x.total));
+      tied = round.filter(x => x.total === best).map(x => x.k);
+    }
+    first = tied[0];
+  }
+  game.active = ps[first] ? first : 0;
+  game.log = `${rolls.length ? `Opening roll: ${rolls.join(' | Tie-break: ')}. ` : ''}${ps[game.active].name} starts.`;
+  return game;
+}
+
 function newGame(players) {
-  return { phase: 'roll', active: 0, dice: null, rollId: 0, closed: [false, false, false, false],
-    pending: [], log: '', players: players.map(p => newPlayer(p.id, p.name, p.bot)) };
+  return pickStarter({ phase: 'roll', active: 0, dice: null, rollId: 0, closed: [false, false, false, false],
+    pending: [], log: '', players: players.map(p => newPlayer(p.id, p.name, p.bot)) });
 }
 
 /* Left-to-right rule; the last number needs 5 crosses first. Index 11 is the lock. */
@@ -300,6 +330,7 @@ function home(msg = '', name = '', code = invited) {
     <div class="card r0"><b>🏠</b><h2>Host a game</h2><p>Get a code and invite friends.</p><button data-do="create">Create Room</button></div>
     <div class="card r3"><b>🤝</b><h2>Join friends</h2><input id="code" maxlength="4" size="6" value="${esc(code)}" placeholder="CODE" aria-label="Room code"><button data-do="join">Join Room</button></div>
     <div class="card r2"><b>🎲</b><h2>This device</h2><label>Players <select id="count"><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+      ${starterHTML(['Player 1 (you)', 'Player 2', 'Player 3', 'Player 4', 'Player 5'])}
       <button data-do="solo">Solo vs AI Bots</button><button data-do="local">Local Pass &amp; Play</button></div>
   </div>`;
 }
@@ -371,7 +402,7 @@ function render() {
     $('#coach').textContent = 'Share the room code. The host starts once 2 to 5 players have joined.';
     app.innerHTML = `<div class="panel line"><span>Room code</span><strong class="code">${S.code}</strong><button data-do="invite">Copy invite link</button></div>
       <div class="panel">${S.players.map((p, k) => `<p><span class="avatar r${k % 4}">${esc(p.name[0] || '?')}</span> ${esc(p.name)}${p.id === 0 ? ' 👑' : ''}</p>`).join('')}
-      <div class="line">${mode === 'host' ? `<button class="primary" data-do="start" ${S.players.length < 2 ? 'disabled' : ''}>Start game</button>` : 'Waiting for the host…'}
+      <div class="line">${mode === 'host' ? `${starterHTML(S.players.map(p => p.name))}<button class="primary" data-do="start" ${S.players.length < 2 ? 'disabled' : ''}>Start game</button>` : 'Waiting for the host…'}
       <button data-do="home">Leave</button></div></div>`;
     return;
   }
@@ -436,6 +467,7 @@ document.addEventListener('click', e => {
   }
 });
 
+document.addEventListener('change', e => { if (e.target.id === 'starter') startPick = e.target.value; });
 $('#helpBtn').onclick = () => $('#help').showModal();
 $('#closeHelp').onclick = () => $('#help').close();
 document.querySelectorAll('[data-tab]').forEach(t => (t.onclick = () => {
