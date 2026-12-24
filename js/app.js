@@ -22,6 +22,7 @@ let coachOn = true, soundOn = true, audio = null;
 const newPlayer = (id, name, bot = false) =>
   ({ id, name, bot, connected: true, rows: [[], [], [], []], pen: 0, done: false, marked: false });
 
+let version = 0, openCount = 0;
 let startPick = 'random';      // 'random', 'high' or a seat number
 
 function starterHTML(names) {
@@ -34,23 +35,45 @@ function starterHTML(names) {
 function pickStarter(game) {
   const ps = game.players;
   let first = Number(startPick);
-  const rolls = [];
-  if (startPick === 'random') first = Math.floor(Math.random() * ps.length);
   if (startPick === 'high') {
-    const die = () => 1 + Math.floor(Math.random() * 6);
-    let tied = ps.map((_, k) => k);
-    while (tied.length > 1) {                    // tied leaders roll again
-      const round = tied.map(k => ({ k, total: die() + die() }));
-      rolls.push(round.map(x => `${ps[x.k].name} ${x.total}`).join(', '));
-      const best = Math.max(...round.map(x => x.total));
-      tied = round.filter(x => x.total === best).map(x => x.k);
-    }
-    first = tied[0];
+    game.phase = 'opening';
+    game.open = { pool: ps.map(p => p.id), rolls: {} };
+    game.log = 'Everyone rolls two dice. The highest total starts.';
+    return game;
   }
+  if (startPick === 'random') first = Math.floor(Math.random() * ps.length);
   game.active = ps[first] ? first : 0;
-  game.log = `${rolls.length ? `Opening roll: ${rolls.join(' | Tie-break: ')}. ` : ''}${ps[game.active].name} starts.`;
+  game.log = `${ps[game.active].name} starts.`;
   return game;
 }
+
+function openingRoll(p) {
+  const o = S.open;
+  if (!o.pool.includes(p.id) || o.rolls[p.id]) return;
+  o.rolls[p.id] = [0, 0].map(() => 1 + Math.floor(Math.random() * 6));
+  if (!o.pool.every(id => o.rolls[id])) return;
+  const total = id => o.rolls[id][0] + o.rolls[id][1];
+  const best = Math.max(...o.pool.map(total));
+  const tied = o.pool.filter(id => total(id) === best);
+  const line = o.pool.map(id => `${S.players.find(x => x.id === id).name} ${total(id)}`).join(', ');
+  if (tied.length > 1) {
+    S.open = { pool: tied, rolls: {} };
+    S.log = `Tie (${line}). Tied players roll again.`;
+  } else {
+    S.active = S.players.findIndex(x => x.id === tied[0]);
+    S.phase = 'roll';
+    S.log = `${S.players[S.active].name} starts with ${best} (${line}).`;
+  }
+}
+
+function openingHTML() {
+  return S.open.pool.map(id => {
+    const p = S.players.find(x => x.id === id), r = S.open.rolls[id];
+    return `<div class="opening"><b>${esc(p.name)}</b><span>${r ? r.map(v => '⚀⚁⚂⚃⚄⚅'[v - 1]).join(' ') : '…'}</span><b>${r ? r[0] + r[1] : ''}</b></div>`;
+  }).join('');
+}
+
+const waitingToRoll = () => S.players.filter(p => S.open.pool.includes(p.id) && !S.open.rolls[p.id]);
 
 function newGame(players) {
   return pickStarter({ phase: 'roll', active: 0, dice: null, rollId: 0, closed: [false, false, false, false],
@@ -92,7 +115,8 @@ function apply(id, a) {
   if (!p || !a) return;
   const act = S.players[S.active];
 
-  if (a.t === 'roll' && S.phase === 'roll' && p === act) {
+  if (a.t === 'open' && S.phase === 'opening') openingRoll(p);
+  else if (a.t === 'roll' && S.phase === 'roll' && p === act) {
     S.dice = Array.from({ length: 6 }, () => 1 + Math.floor(Math.random() * 6));
     S.rollId++; S.phase = 'white';
     S.players.forEach(x => { x.done = false; x.marked = false; });
@@ -114,7 +138,7 @@ function apply(id, a) {
 function closeRows() {
   S.pending.forEach(r => (S.closed[r] = true));
   S.pending = [];
-  const over = S.closed.filter(Boolean).length >= 2 || S.players.some(p => p.pen >= 5);
+  const over = S.closed.filter(Boolean).length >= 2 || S.players.some(p => p.pen >= 4);
   if (over) S.phase = 'over';
   return over;
 }
@@ -138,6 +162,7 @@ function score(p) {
 
 /* ---------- Bots: prefer moves that skip as few numbers as possible ---------- */
 function botAction(p) {
+  if (S.phase === 'opening') return { t: 'open' };
   if (S.phase === 'roll') return { t: 'roll' };
   const gap = m => m.i - (p.rows[m.r].length ? p.rows[m.r].at(-1) : -1) - 1;
   const limit = S.phase === 'white' ? 1 : p.marked ? 2 : 5;
@@ -150,7 +175,8 @@ function botAction(p) {
 function scheduleBot() {
   clearTimeout(botTimer);
   if (mode === 'guest' || !S || S.phase === 'over' || S.phase === 'lobby') return;
-  const bot = S.phase === 'white'
+  const bot = S.phase === 'opening' ? waitingToRoll().find(p => p.bot)
+    : S.phase === 'white'
     ? S.players.find(p => p.bot && !p.done)
     : [S.players[S.active]].find(p => p.bot);
   if (bot) botTimer = setTimeout(() => { apply(bot.id, botAction(bot)); sync(); }, Math.max(900, rollStart + ROLL_MS + 600 - Date.now()));
@@ -159,7 +185,7 @@ function scheduleBot() {
 /* ---------- Networking ---------- */
 function sync() {
   if (mode === 'host') {
-    S.v = (S.v || 0) + 1;
+    S.v = ++version;
     seats.forEach((_, key) => net.to(key, { t: 'state', s: S }));
   }
   render();
@@ -313,6 +339,7 @@ function diceSound() {
 /* ---------- Rendering ---------- */
 function viewer() {
   if (mode !== 'local') return S.players.find(p => p.id === myId) || S.players[0];
+  if (S.phase === 'opening') return waitingToRoll()[0] || S.players[0];
   if (S.phase !== 'white') return S.players[S.active];
   const n = S.players.length;               // pass the device, starting with the roller
   return S.players.map((_, k) => S.players[(S.active + k) % n]).find(p => !p.done);
@@ -338,6 +365,7 @@ function home(msg = '', name = '', code = invited) {
 function coachText(me) {
   const act = S.players[S.active], sum = S.dice ? S.dice[0] + S.dice[1] : 0;
   const stuck = legalMoves(me).length ? '' : ' You have no legal move, so skip.';
+  if (S.phase === 'opening') return waitingToRoll().includes(me) ? `${me.name}, roll two dice to decide who starts.` : 'Waiting for the other opening rolls…';
   if (S.phase === 'over') return 'Game over! See the final scores below.';
   if (S.phase === 'roll') return me === act ? `${me.name}, roll the dice.` : `Waiting for ${act.name} to roll…`;
   if (S.phase === 'white') return me.done
@@ -374,7 +402,7 @@ function sheetHTML(p) {
     }).join('');
     return `<div class="row r${r}">${cells}</div><div class="tally r${r}">${color}: ${marks.length} ✕ = ${score(p).rows[r]} pts</div>`;
   }).join('');
-  const pens = [0, 1, 2, 3, 4].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
+  const pens = [0, 1, 2, 3].map(k => `<span>${k < p.pen ? '✕' : ''}</span>`).join('');
   return `<div class="sheet"><div class="head"><b>${esc(p.name)}’s sheet</b><span class="total">${score(p).total} pts</span></div>${rows}<div class="pens">Missed Throws (-5) ${pens}</div></div>`;
 }
 
@@ -383,7 +411,7 @@ function minisHTML(me) {
     <div class="mini ${p === S.players[S.active] ? 'active' : ''}"><b>${esc(p.name)} · ${score(p).total} pts</b>
     ${p.rows.map((marks, r) => `<div class="mrow r${r}">${[...Array(12).keys()].map(i =>
       `<i class="${marks.includes(i) ? 'x' : ''}">${marks.includes(i) ? '✕' : i === 11 ? '🔒' : value(r, i)}</i>`).join('')}</div>`).join('')}
-    <div>Missed: ${p.pen}/5</div>
+    <div>Missed: ${p.pen}/4</div>
     <small>${!p.connected ? 'Disconnected' : p.bot ? 'AI bot' : 'Connected'}${S.phase === 'white' && p.done ? ', ready' : ''}</small></div>`).join('')}</div>`;
 }
 
@@ -406,6 +434,7 @@ function render() {
       <button data-do="home">Leave</button></div></div>`;
     return;
   }
+  if (!S.dice) lastRoll = 0;           // a new game restarts the roll numbering
   const me = viewer(), act = S.players[S.active], fresh = S.rollId !== lastRoll && !!S.dice;
   if (fresh) {
     rollStart = Date.now();
@@ -417,15 +446,19 @@ function render() {
   $('#coach').textContent = rolling ? 'The dice are rolling…' : coachText(me);
   app.innerHTML = `${S.phase === 'over' ? resultsHTML() : ''}
     <div class="track">${[['roll', '🎲 Roll'], ['white', '⚪ White dice'], ['color', '🌈 Color die']].map(([k, t]) => `<span class="${S.phase === k ? 'now' : ''}">${t}</span>`).join('')}</div>
-    <p class="center" aria-live="polite">${esc(act.name)}’s turn. ${esc(S.log)}</p>
-    <div class="dice ${rolling ? 'rolling' : ''}" style="--skip:-${elapsed}ms">${diceHTML()}</div>
+    <p class="center" aria-live="polite">${S.phase === 'opening' ? '' : `${esc(act.name)}’s turn. `}${esc(S.log)}</p>
+    <div class="dice ${rolling ? 'rolling' : ''}" style="--skip:-${elapsed}ms">${S.phase === 'opening' ? openingHTML() : diceHTML()}</div>
     <div class="line">
+      ${S.phase === 'opening' && waitingToRoll().includes(me) ? '<button class="primary" data-do="open">Roll my 2 dice</button>' : ''}
       ${S.phase === 'roll' && me === act ? '<button class="primary" data-do="roll">Roll dice</button>' : ''}
       ${canSkip ? `<button data-do="skip">${S.phase === 'white' ? 'Skip White Dice' : 'End turn'}</button>` : ''}
       ${S.phase !== 'over' ? '<button data-do="home">Quit</button>' : ''}
     </div><div class="${rolling ? 'busy' : ''}">${sheetHTML(me)}</div>${minisHTML(me)}`;
 
   // Sound cues from state changes
+  const opened = S.phase === 'opening' ? Object.keys(S.open.rolls).length : 0;
+  if (opened > openCount) diceSound();
+  openCount = opened;
   const now = { marks: S.players.reduce((n, p) => n + p.rows.flat().length + p.pen, 0),
     locks: S.closed.filter(Boolean).length, over: S.phase === 'over' };
   if (fresh) diceSound();
@@ -447,7 +480,7 @@ document.addEventListener('click', e => {
     navigator.clipboard?.writeText(url).then(() => (b.textContent = 'Link copied ✓'), () => prompt('Copy this link:', url));
     return;
   }
-  if (d === 'roll' || d === 'skip') return send({ t: d });
+  if (d === 'roll' || d === 'skip' || d === 'open') return send({ t: d });
   if (d === 'home') return home();
   if (d === 'create') return createRoom($('#name').value.trim() || 'Host');
   if (d === 'join') return joinRoom($('#name').value.trim() || 'Guest', $('#code').value.trim().toUpperCase());

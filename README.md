@@ -22,5 +22,5 @@ qwixx/
 - Online play relays messages through free public MQTT brokers (EMQX and HiveMQ). No account needed, but no uptime guarantee. Messages are not private: do not use personal nicknames.
 - A very strict network may block WebSocket ports 8084 and 8884: try mobile data.
 - The host must keep the page open. A silent guest is replaced by a bot after 60 seconds and gets the seat back on return.
-- House rule: the game ends on the 5th Missed Throw (official rules: 4th) or 2 locked rows.
+- The game ends on the 4th Missed Throw or 2 locked rows.
 - Qwixx is a game by Steffen Benndorf. This is an unofficial fan project.

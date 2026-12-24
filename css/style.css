@@ -75,3 +75,5 @@ dialog::backdrop{background:#0009}
 .scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:center}td,th{border:1px solid #8885;padding:7px}
 @media(max-width:560px){.row{gap:2px;padding:4px}.cell{font-size:.8rem;border-radius:3px}.cell.x::after{inset:1px;font-size:.9rem}.tile{width:48px;height:48px}.dice{gap:12px;padding:16px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}.cell.legal{box-shadow:0 0 0 3px var(--ink)}}
+.opening{display:flex;flex-direction:column;align-items:center;min-width:90px;padding:8px 12px;border-radius:10px;background:#0004}
+.opening span{font-size:2.6rem;line-height:1.2}
