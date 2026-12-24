@@ -23,6 +23,30 @@ const newPlayer = (id, name, bot = false) =>
   ({ id, name, bot, connected: true, rows: [[], [], [], []], pen: 0, done: false, marked: false });
 
 let version = 0, openCount = 0;
+const HOLD_MS = 5000;                       // results stay on screen before the next roll
+let holdUntil = 0, holdTimer = null, lastPhase = '', lastTurn = -1, lockCount = 0;
+let seen = new Set(), seenBefore = new Set();
+
+/* True the first time something is drawn, so it animates only once. */
+const isNew = key => { seen.add(key); return !seenBefore.has(key); };
+
+function toast(text) {
+  const el = document.createElement('div');
+  el.className = 'toast'; el.textContent = text;
+  document.body.append(el);
+  setTimeout(() => el.remove(), 2200);
+}
+
+function confetti() {
+  for (let k = 0; k < 90; k++) {
+    const el = document.createElement('i');
+    el.className = `confetti r${k % 4}`;
+    el.style.left = `${Math.random() * 100}vw`;
+    el.style.animationDelay = `${Math.random() * 1.2}s`;
+    document.body.append(el);
+    setTimeout(() => el.remove(), 5000);
+  }
+}
 let startPick = 'random';      // 'random', 'high' or a seat number
 
 function starterHTML(names) {
@@ -57,7 +81,7 @@ function openingRoll(p) {
   const tied = o.pool.filter(id => total(id) === best);
   const line = o.pool.map(id => `${S.players.find(x => x.id === id).name} ${total(id)}`).join(', ');
   if (tied.length > 1) {
-    S.open = { pool: tied, rolls: {} };
+    S.open = { pool: tied, rolls: {}, last: o.rolls };
     S.log = `Tie (${line}). Tied players roll again.`;
   } else {
     S.active = S.players.findIndex(x => x.id === tied[0]);
@@ -68,8 +92,9 @@ function openingRoll(p) {
 
 function openingHTML() {
   return S.open.pool.map(id => {
-    const p = S.players.find(x => x.id === id), r = S.open.rolls[id];
-    return `<div class="opening"><b>${esc(p.name)}</b><span>${r ? r.map(v => '⚀⚁⚂⚃⚄⚅'[v - 1]).join(' ') : '…'}</span><b>${r ? r[0] + r[1] : ''}</b></div>`;
+    const p = S.players.find(x => x.id === id), r = S.open.rolls[id] || S.open.last?.[id];
+    const fresh = S.open.rolls[id] ? 'pop' : 'old';
+    return `<div class="opening"><b>${esc(p.name)}</b><span class="${r && (fresh === 'old' || isNew(`o-${id}-${r}`)) ? fresh : ''}">${r ? r.map(v => '⚀⚁⚂⚃⚄⚅'[v - 1]).join(' ') : '…'}</span><b>${r ? r[0] + r[1] : ''}</b></div>`;
   }).join('');
 }
 
@@ -179,7 +204,7 @@ function scheduleBot() {
     : S.phase === 'white'
     ? S.players.find(p => p.bot && !p.done)
     : [S.players[S.active]].find(p => p.bot);
-  if (bot) botTimer = setTimeout(() => { apply(bot.id, botAction(bot)); sync(); }, Math.max(900, rollStart + ROLL_MS + 600 - Date.now()));
+  if (bot) botTimer = setTimeout(() => { apply(bot.id, botAction(bot)); sync(); }, Math.max(900, (S.phase === 'roll' ? holdUntil : rollStart + ROLL_MS + 600) - Date.now()));
 }
 
 /* ---------- Networking ---------- */
@@ -202,7 +227,8 @@ function reset() {
   if (mode === 'guest') net?.send({ t: 'bye' });
   if (mode === 'host') seats.forEach((_, key) => net.to(key, { t: 'bye' }));
   mode = null;
-  [botTimer, joinTimer, rollTimer].forEach(clearTimeout);
+  [botTimer, joinTimer, rollTimer, holdTimer].forEach(clearTimeout);
+  holdUntil = 0; lastPhase = ''; lastTurn = -1; lockCount = 0; seenBefore = new Set(); lastSeen = { marks: 0, locks: 0, over: false };
   clearInterval(beat);
   net?.close();
   net = S = null;
@@ -396,7 +422,7 @@ function sheetHTML(p) {
     const cells = [...Array(12).keys()].map(i => {
       const m = moves.find(x => x.r === r && x.i === i), x = marks.includes(i);
       const label = i === 11 ? '🔒' : value(r, i);
-      return `<button class="cell ${x ? 'x' : (i < last || S.closed[r]) ? 'dead' : ''} ${m ? 'legal' : ''}"
+      return `<button class="cell ${x && isNew(`${p.id}-${r}-${i}`) ? 'new' : ''} ${x ? 'x' : (i < last || S.closed[r]) ? 'dead' : ''} ${m ? 'legal' : ''}"
         ${m ? `data-r="${r}" data-i="${i}" data-tip="${m.tip}"` : 'disabled'}
         aria-label="${color} ${label}${x ? ', crossed' : ''}">${label}</button>`;
     }).join('');
@@ -410,7 +436,7 @@ function minisHTML(me) {
   return `<div class="minis">${S.players.filter(p => p !== me).map(p => `
     <div class="mini ${p === S.players[S.active] ? 'active' : ''}"><b>${esc(p.name)} · ${score(p).total} pts</b>
     ${p.rows.map((marks, r) => `<div class="mrow r${r}">${[...Array(12).keys()].map(i =>
-      `<i class="${marks.includes(i) ? 'x' : ''}">${marks.includes(i) ? '✕' : i === 11 ? '🔒' : value(r, i)}</i>`).join('')}</div>`).join('')}
+      `<i class="${marks.includes(i) ? `x ${isNew(`m${p.id}-${r}-${i}`) ? 'new' : ''}` : ''}">${marks.includes(i) ? '✕' : i === 11 ? '🔒' : value(r, i)}</i>`).join('')}</div>`).join('')}
     <div>Missed: ${p.pen}/4</div>
     <small>${!p.connected ? 'Disconnected' : p.bot ? 'AI bot' : 'Connected'}${S.phase === 'white' && p.done ? ', ready' : ''}</small></div>`).join('')}</div>`;
 }
@@ -442,19 +468,36 @@ function render() {
     rollTimer = setTimeout(render, ROLL_MS + 30);
   }
   const elapsed = Date.now() - rollStart, rolling = elapsed < ROLL_MS;
+  if (S.phase === 'roll' && lastPhase !== 'roll' && (S.dice || S.open)) {
+    holdUntil = Date.now() + HOLD_MS;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(render, HOLD_MS + 30);
+  }
+  lastPhase = S.phase;
+  const holding = S.phase === 'roll' && Date.now() < holdUntil;
+  if (!S.players.some(p => p.pen || p.rows.flat().length) && !S.dice && S.phase === 'opening' && !Object.keys(S.open.rolls).length) seenBefore = new Set();
+  seen = new Set();
   const canSkip = (S.phase === 'white' && !me.done) || (S.phase === 'color' && me === act);
   $('#coach').textContent = rolling ? 'The dice are rolling…' : coachText(me);
   app.innerHTML = `${S.phase === 'over' ? resultsHTML() : ''}
     <div class="track">${[['roll', '🎲 Roll'], ['white', '⚪ White dice'], ['color', '🌈 Color die']].map(([k, t]) => `<span class="${S.phase === k ? 'now' : ''}">${t}</span>`).join('')}</div>
     <p class="center" aria-live="polite">${S.phase === 'opening' ? '' : `${esc(act.name)}’s turn. `}${esc(S.log)}</p>
-    <div class="dice ${rolling ? 'rolling' : ''}" style="--skip:-${elapsed}ms">${S.phase === 'opening' ? openingHTML() : diceHTML()}</div>
+    <div class="dice ${rolling ? 'rolling' : ''}" style="--skip:-${elapsed}ms">${S.phase === 'opening' || (!S.dice && S.open) ? openingHTML() : diceHTML()}</div>
     <div class="line">
       ${S.phase === 'opening' && waitingToRoll().includes(me) ? '<button class="primary" data-do="open">Roll my 2 dice</button>' : ''}
-      ${S.phase === 'roll' && me === act ? '<button class="primary" data-do="roll">Roll dice</button>' : ''}
+      ${S.phase === 'roll' && me === act ? `<button class="primary" data-do="roll" ${holding ? 'disabled' : ''}>${holding ? 'Look at the results…' : 'Roll dice'}</button>` : ''}
       ${canSkip ? `<button data-do="skip">${S.phase === 'white' ? 'Skip White Dice' : 'End turn'}</button>` : ''}
       ${S.phase !== 'over' ? '<button data-do="home">Quit</button>' : ''}
     </div><div class="${rolling ? 'busy' : ''}">${sheetHTML(me)}</div>${minisHTML(me)}`;
 
+  seenBefore = seen;
+  // Banners and confetti
+  if (S.phase !== 'over' && S.phase !== 'opening' && S.active !== lastTurn) toast(`${act.name}’s turn`);
+  lastTurn = S.phase === 'opening' ? -1 : S.active;
+  const locks = S.closed.filter(Boolean).length + S.pending.length;
+  if (locks > lockCount) toast('🔒 Row locked!');
+  lockCount = locks;
+  if (S.phase === 'over' && !lastSeen.over) confetti();
   // Sound cues from state changes
   const opened = S.phase === 'opening' ? Object.keys(S.open.rolls).length : 0;
   if (opened > openCount) diceSound();

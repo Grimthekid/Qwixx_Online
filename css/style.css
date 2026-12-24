@@ -77,3 +77,20 @@ dialog::backdrop{background:#0009}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}.cell.legal{box-shadow:0 0 0 3px var(--ink)}}
 .opening{display:flex;flex-direction:column;align-items:center;min-width:90px;padding:8px 12px;border-radius:10px;background:#0004}
 .opening span{font-size:2.6rem;line-height:1.2}
+
+/* Motion */
+.hero .tile{animation:drop .7s cubic-bezier(.3,1.6,.5,1) backwards}
+.tile:nth-child(2){animation-delay:.08s}.tile:nth-child(3){animation-delay:.16s}.tile:nth-child(4){animation-delay:.24s}.tile:nth-child(5){animation-delay:.32s}
+@keyframes drop{from{opacity:0;transform:translateY(-70px) rotate(-90deg)}}
+.card{animation:rise .5s ease-out backwards;transition:translate .2s}.card:hover{translate:0 -6px}
+@keyframes rise{from{opacity:0;transform:translateY(30px)}}
+.cell.x.new::after,.mrow i.new{animation:stamp .5s cubic-bezier(.3,1.8,.5,1)}
+@keyframes stamp{from{transform:scale(2.6) rotate(-45deg);opacity:0}}
+.opening span.pop{animation:pop .7s cubic-bezier(.3,1.7,.5,1)}.opening span.old{opacity:.4}
+@keyframes pop{from{transform:scale(0) rotate(360deg)}}
+.cell.legal:hover{transform:scale(1.15)}
+.toast{position:fixed;top:35%;left:50%;translate:-50% 0;z-index:20;pointer-events:none;white-space:nowrap;padding:14px 28px;border-radius:12px;background:var(--accent);color:var(--ink);font-size:1.5rem;font-weight:800;box-shadow:0 12px 30px #0008;animation:toast 2.2s both}
+@keyframes toast{0%{opacity:0;transform:scale(.5)}12%,80%{opacity:1;transform:scale(1)}100%{opacity:0;transform:translateY(-30px)}}
+.confetti{position:fixed;top:-20px;width:9px;height:15px;background:var(--c);z-index:30;pointer-events:none;animation:fall 3.2s linear both}
+@keyframes fall{to{transform:translateY(110vh) rotate(900deg)}}
+@media(prefers-reduced-motion:reduce){.confetti{display:none}}
